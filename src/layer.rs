@@ -63,7 +63,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for WasmLayer {
         self.config
             .max_level
             .as_ref()
-            .map_or(true, |max_level| metadata.level() <= max_level)
+            .is_none_or(|max_level| metadata.level() <= max_level)
     }
 
     fn on_new_span(
@@ -72,14 +72,14 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for WasmLayer {
         id: &tracing::Id,
         ctx: Context<'_, S>,
     ) {
+        if !self
+            .config
+            .filter
+            .read()
+            .enabled(attrs.metadata(), ctx.clone())
         {
-            let filter = self.config.filter.read();
-            let meta = attrs.metadata();
-            if !filter.enabled(meta, ctx.clone()) {
-                return;
-            };
-            filter.on_new_span(attrs, id, ctx.clone());
-        };
+            return;
+        }
 
         let mut new_debug_record = StringRecorder::new(self.config.show_fields);
         attrs.record(&mut new_debug_record);
@@ -92,8 +92,6 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for WasmLayer {
     }
 
     fn on_record(&self, id: &tracing::Id, values: &tracing::span::Record<'_>, ctx: Context<'_, S>) {
-        self.config.filter.read().on_record(id, values, ctx.clone());
-
         if let Some(span_ref) = ctx.span(id) {
             if let Some(debug_record) = span_ref.extensions_mut().get_mut::<StringRecorder>() {
                 values.record(debug_record);
@@ -113,13 +111,9 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for WasmLayer {
         #[cfg(not(feature = "tracing-log"))]
         let meta = event.metadata();
 
-        {
-            let filter = self.config.filter.read();
-            if !filter.enabled(meta, ctx.clone()) {
-                return;
-            };
-            filter.on_event(event, ctx.clone());
-        };
+        if !self.config.filter.read().enabled(meta, ctx.clone()) {
+            return;
+        }
 
         let mut recorder = StringRecorder::new(self.config.show_fields);
         event.record(&mut recorder);
@@ -233,17 +227,13 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for WasmLayer {
         }
     }
 
-    fn on_enter(&self, id: &tracing::Id, ctx: Context<'_, S>) {
-        self.config.filter.read().on_enter(id, ctx);
-
+    fn on_enter(&self, id: &tracing::Id, _: Context<'_, S>) {
         if self.config.report_logs_in_timings {
             mark(&mark_name(id));
         }
     }
 
     fn on_exit(&self, id: &tracing::Id, ctx: Context<'_, S>) {
-        self.config.filter.read().on_exit(id, ctx.clone());
-
         if !self.config.report_logs_in_timings {
             return;
         }

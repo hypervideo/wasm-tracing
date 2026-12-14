@@ -148,7 +148,8 @@ use tracing::Level;
 pub fn start() -> Result<(), JsValue> {
     console_error_panic_hook::set_once();
 
-    let config = WasmLayerConfig::new().set_report_logs_in_timings(true).set_max_level(Level::ERROR).to_owned();
+    let mut config = WasmLayerConfig::new();
+    config.set_report_logs_in_timings(true).set_max_level(Level::ERROR);
 
     let _ = wasm_tracing::set_as_global_default_with_config(config);
 
@@ -167,7 +168,8 @@ static FILTER: LazyLock<std::sync::Mutex<Option<LogFilter>>> = LazyLock::new(Def
 
 /// Dynamically set the log directives for the global default subscriber, supports directives like `info,my_crate=debug`.
 ///
-/// For more info see [`LogFilter`] and for a description of available syntax see [`tracing_subscriber::EnvFilter`].
+/// Accepts levels, bare targets, and `target=level` directives. Ignores invalid entries.
+/// Span and field filters are unsupported.
 pub fn set_log_filter(directives: &str) {
     if let Some(filter) = FILTER.lock().unwrap().as_ref() {
         filter.update(directives);

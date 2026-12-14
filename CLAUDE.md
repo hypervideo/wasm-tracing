@@ -10,7 +10,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `WasmLayer`: Implements `tracing_subscriber::Layer` to intercept tracing events
 - `StringRecorder`: Collects field data from spans/events for display
 - `WasmLayerConfig`: Configuration for logging behavior, filtering, and console output
-- `LogFilter`: Dynamic filtering wrapper around `EnvFilter` for runtime log directive updates
+- `LogFilter`: Dynamic filtering wrapper around `Targets` for runtime log directive updates
 
 **Key Integration Points:**
 - Uses `wasm-bindgen` to call browser `performance.mark()`, `performance.measure()`, and `console.log()`
@@ -60,7 +60,7 @@ Note: Tests in `tests/wasm.rs` use `wasm-bindgen-test` and must run in a browser
   - `report_logs_in_timings`: Show events in browser performance timeline
   - `console`: Console output mode (color/no-color/off)
   - `max_level`: Static max log level
-  - `filter`: Dynamic `EnvFilter`-based filtering
+  - `filter`: Dynamic `Targets`-based filtering
   - `show_fields`: Display span/event fields
   - `show_origin`: Show file:line info
   - `origin_base_url`: URL prefix for clickable file paths

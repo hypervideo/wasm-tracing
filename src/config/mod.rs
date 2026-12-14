@@ -1,47 +1,77 @@
 #[doc(hidden)]
 mod console;
 pub use console::*;
-use std::sync::{Arc, RwLock};
-use tracing_subscriber::EnvFilter;
+use std::str::FromStr;
+use std::sync::{Arc, RwLock, RwLockReadGuard};
+use tracing::level_filters::LevelFilter;
+use tracing_subscriber::{filter::Targets, Layer, Registry};
 use wasm_bindgen::prelude::*;
 
 #[deprecated(since = "1.0.0", note = "Rename WASMLayerConfig to WasmLayerConfig.")]
 pub type WASMLayerConfig = WasmLayerConfig;
 
-/// Dynamic log filter. Wraps a [`tracing_subscriber::filter::EnvFilter`], supports logging directives like `RUST_LOG`.
+fn parse_targets_lossy(directives: &str) -> Targets {
+    let mut targets = Targets::new();
+    let mut any_valid = false;
+    for raw_part in directives.split(',') {
+        let part = raw_part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        // Parse each non-empty segment through `Targets::from_str` individually so:
+        // - trailing/empty commas cannot turn into `LevelFilter::from_str("")` (`ERROR`),
+        // - invalid directives (e.g. `foo=verbose`) are ignored without dropping valid ones,
+        // - bare target names (e.g. `hyper_video_web`) still enable that target at `TRACE`.
+        if let Ok(parsed) = Targets::from_str(part) {
+            any_valid = true;
+            if let Some(default_level) = parsed.default_level() {
+                targets = targets.with_default(default_level);
+            }
+            for (target, level) in parsed.iter() {
+                targets = targets.with_target(target.to_owned(), level);
+            }
+        }
+    }
+    if !any_valid {
+        return Targets::new().with_default(LevelFilter::ERROR);
+    }
+    targets
+}
+
+/// Dynamic target/level log filter backed by [`Targets`].
 #[derive(Debug, Clone)]
-pub struct LogFilter(Arc<RwLock<EnvFilter>>);
+pub struct LogFilter(Arc<RwLock<Targets>>);
 
 impl Default for LogFilter {
     fn default() -> Self {
-        EnvFilter::builder()
-            .with_default_directive("error".parse().unwrap())
-            .parse_lossy("")
-            .into()
+        Targets::new().with_default(LevelFilter::ERROR).into()
     }
 }
 
-impl From<EnvFilter> for LogFilter {
-    fn from(filter: EnvFilter) -> Self {
-        LogFilter(Arc::new(RwLock::new(filter)))
+impl From<Targets> for LogFilter {
+    fn from(filter: Targets) -> Self {
+        Self(Arc::new(RwLock::new(filter)))
     }
 }
 
 impl LogFilter {
+    /// Parse `directives` (e.g. `"info,hyper_video_app_core=debug"`), ignoring malformed entries.
     pub fn new(directives: impl AsRef<str>) -> Self {
-        EnvFilter::builder().parse_lossy(directives).into()
+        parse_targets_lossy(directives.as_ref()).into()
     }
 
-    pub(crate) fn read(&self) -> std::sync::RwLockReadGuard<'_, EnvFilter> {
+    pub(crate) fn read(&self) -> RwLockReadGuard<'_, Targets> {
         self.0.read().unwrap()
     }
 
+    /// Replace the active directives with `directives`.
     pub fn update(&self, directives: impl AsRef<str>) {
-        *self.0.write().unwrap() = EnvFilter::builder().parse_lossy(directives)
+        *self.0.write().unwrap() = parse_targets_lossy(directives.as_ref());
     }
 
-    pub fn max_level_hint(&self) -> Option<tracing::level_filters::LevelFilter> {
-        self.read().max_level_hint()
+    /// The highest level enabled for any target.
+    pub fn max_level_hint(&self) -> Option<LevelFilter> {
+        Layer::<Registry>::max_level_hint(&*self.read())
     }
 }
 
@@ -225,7 +255,7 @@ fn test_update_log_filter() {
     let config = WasmLayerConfig::new();
     let filter = config.filter;
     assert_eq!(
-        filter.read().max_level_hint(),
+        filter.max_level_hint(),
         Some(tracing::level_filters::LevelFilter::TRACE)
     );
 
@@ -235,4 +265,64 @@ fn test_update_log_filter() {
         filter.max_level_hint(),
         Some(tracing::level_filters::LevelFilter::INFO)
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tracing::Level;
+
+    #[test]
+    fn parses_standard_and_targeted_directives() {
+        let filter = LogFilter::new("warn,hyper_video_app_core::streaming=trace");
+        assert!(filter.read().would_enable("other_crate", &Level::WARN));
+        assert!(!filter.read().would_enable("other_crate", &Level::INFO));
+        assert!(filter
+            .read()
+            .would_enable("hyper_video_app_core::streaming::send", &Level::TRACE));
+    }
+
+    #[test]
+    fn trailing_comma_preserves_default_level() {
+        let filter = LogFilter::new("info,");
+        assert!(filter.read().would_enable("other_crate", &Level::INFO));
+        assert!(!filter.read().would_enable("other_crate", &Level::DEBUG));
+    }
+
+    #[test]
+    fn empty_or_comma_only_defaults_to_error() {
+        for input in ["", ",", " , "] {
+            let filter = LogFilter::new(input);
+            assert!(
+                filter.read().would_enable("any", &Level::ERROR),
+                "input={input:?}"
+            );
+            assert!(
+                !filter.read().would_enable("any", &Level::WARN),
+                "input={input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn lossy_parsing_skips_invalid_segments_and_keeps_bare_targets() {
+        let filter = LogFilter::new("info,foo=verbose,hyper_video_web=debug,hyper_video_app_core");
+        assert!(filter.read().would_enable("other_crate", &Level::INFO));
+        assert!(!filter.read().would_enable("other_crate", &Level::DEBUG));
+        assert!(filter
+            .read()
+            .would_enable("hyper_video_web::worker", &Level::DEBUG));
+        assert!(filter
+            .read()
+            .would_enable("hyper_video_app_core::session", &Level::TRACE));
+    }
+
+    #[test]
+    fn dynamic_update_replaces_filter() {
+        let filter = LogFilter::new("trace");
+        assert!(filter.read().would_enable("any", &Level::TRACE));
+        filter.update("info");
+        assert!(!filter.read().would_enable("any", &Level::DEBUG));
+        assert!(filter.read().would_enable("any", &Level::INFO));
+    }
 }
